@@ -37,6 +37,8 @@ python -m pytest                                        # 21 tests, no hardware 
 ## Quick start
 ```bash
 python -m pavebot.plan.plan_io                         # pattern -> data/plan.json + data/plan.png
+python -m pavebot.plan.area_from_photo area.jpg --cells 20 12 --out data/area.json   # drawn outline -> 0/1 area
+python -m pavebot.plan.plan_io --area data/area.json   # LayoutPattern fills THAT area instead of its 25x25 test bed
 python -m pavebot.run --robot mock --yes               # full loop against the mock robot
 python -m pavebot.run --robot sim --yes                # RobotStudio sim (PP to Routine PaveMain -> Start first)
 python -m pavebot.run --robot real --stones 1          # real robot, a person puts the stone at the pick spot
