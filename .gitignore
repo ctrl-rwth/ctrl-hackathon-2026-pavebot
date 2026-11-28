@@ -1,0 +1,17 @@
+# runtime data (dataset goes to Hugging Face, not git)
+data/*
+!data/.gitkeep
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+# team scripts write these into their working folder
+kalibrierung.json
+kalib_punkte.json
+aufnahme_*.npz
+stein_erkennung_vorschau.png
+# editors
+.vscode/
+.idea/
