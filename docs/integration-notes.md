@@ -21,6 +21,19 @@
 | Stone ids start at 2, arrays padded with zeros | off-by-two when reading X/Y | only matrix `A` is read |
 | 25 × 25 cells = 2.5 m bed, Husky not used | arm reaches a few stones only | plan cropped to reach; at ±150 mm only stone 1, at ±400 mm stones 2–7 |
 
+## Laying area from a photo (`plan/area_from_photo.py`, `plan_io --area`)
+LayoutPattern.py has the comment "insert Matrix A here, if you modelled it by our AI Tool". That tool is
+`area_from_photo`: a photo of a pen-drawn outline (any polygon, squared paper OK, closed loops inside =
+excluded sections, dimension lines/numbers ignored, small stroke gaps bridged) -> 0/1 matrix with a 0 border,
+1 cell = `CELL_MM`. `plan_io --area` runs the team script with that matrix: the file stays unchanged, at
+run time only `n`, the `A = [...]` block, the start cells (lowest row, rightmost vertical pair of free cells)
+and the hard-coded test cut-out (`for r in range(10)`) are swapped; if the team edits those lines the
+injection refuses loudly and the matrix can still be pasted by hand. Note: an excluded section is 0, not
+another number - LayoutPattern treats every value >= 2 as a stone id.
+Vision side: the ToF frames recorded on 28 Nov (`aufnahme_2017xx.npz`) were run through
+`pavebot.vision.adapter pick show --file ...`: the detector finds the top-layer stones on the pallet
+(e.g. 201728: index 0 at 0.38 m), lower terraces and stones on the finished paving; no change needed there.
+
 ## Still open
 | # | Item | Who |
 |---|---|---|
