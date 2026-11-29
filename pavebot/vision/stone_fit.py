@@ -245,6 +245,15 @@ def find_stones(xyz, gueltig, rng=None):
             # height of this stone's top: median of band pixels inside the stone
             rel = ab - ca
             la, lb = rel @ axis2, rel @ np.array([-axis2[1], axis2[0]])
+            # precise long axis: principal axis of this stone's top-surface points (2:1 rectangle)
+            sel = band & ~dip & (np.abs(la) < STONE_L / 2 + 0.003) & (np.abs(lb) < STONE_W / 2 + 0.003)
+            if sel.sum() > 30:
+                pts = ab[sel] - ab[sel].mean(0)
+                w_, V_ = np.linalg.eigh(pts.T @ pts)
+                pa = V_[:, 1] * (1 if V_[:, 1] @ axis2 >= 0 else -1)
+                if w_[1] > 2.5 * w_[0] and math.degrees(math.acos(min(1.0, abs(float(pa @ axis2))))) < 6.0:
+                    axis2 = pa / np.linalg.norm(pa)
+                    la, lb = rel @ axis2, rel @ np.array([-axis2[1], axis2[0]])
             inside = band & (np.abs(la) < STONE_L / 2 - SHRINK) & (np.abs(lb) < STONE_W / 2 - SHRINK)
             top = float(np.median(h0[inside])) if inside.sum() > 10 else lev
             point = bp + ca[0] * u + ca[1] * v + top * n
