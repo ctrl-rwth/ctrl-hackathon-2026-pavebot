@@ -100,11 +100,14 @@ class Detection:
     info: dict = field(default_factory=dict)
 
 
-def detect_stones(frame, rng=None, ohne_boden: bool = C.VISION_OHNE_BODEN, only_valid: bool = True):
+def detect_stones(frame, rng=None, ohne_boden: bool = C.VISION_OHNE_BODEN, only_valid: bool = True,
+                  ignore: np.ndarray | None = None):
     """VISION_METHOD 'fit' (default): known-size rectangle fit, works on packed pallets.
     'team': the team's erkenne_steine. Returns (detections, raw results for drawing)."""
     rng = rng or np.random.default_rng(1)
     xyz, amp, gueltig = frame
+    if ignore is not None:
+        gueltig = gueltig & ~ignore              # rover body / other fixed clutter at this photo pose
     if getattr(C, "VISION_METHOD", "fit") == "fit":
         stones, _ = sf.find_stones(xyz, gueltig, rng)
         dets = [Detection(i, s["point"], s["axis"], s["normal"], dict(s["info"]))
@@ -208,6 +211,12 @@ class CamCalib:
         if abs(h) > 5:
             notes.append(f"{which}: stone height changed by {h:.1f} mm during a horizontal jog "
                          "(Linear jog? same stone?)")
+        # the REF stone must appear to have moved by about the jog distance (pure rotation map:
+        # a plane shift of 30 mm is 30 mm in base). Far off -> wrong stone picked, or wrong jog.
+        shift = float(np.linalg.norm(self.plane2(det.point)))
+        if not (0.6 * jog_mm <= shift <= 1.4 * jog_mm):
+            notes.append(f"{which}: REF stone appears shifted by {shift:.0f} mm, jog was {jog_mm:.0f} mm "
+                         "(other stone matched? jogged in Tool instead of Base? wrong --jog?)")
         if self.d.get("calx") and self.d.get("caly"):
             dX = self.plane2(self.d["calx"]["point"])
             dY = self.plane2(self.d["caly"]["point"])
@@ -248,6 +257,32 @@ def _pick_detection(dets, index, near=None, what="stone"):
     return dets[dist[0][1]]
 
 
+# ---------------------------------------------------------------- ignore mask
+def ignore_file(calib_file: Path) -> Path:
+    return Path(calib_file).with_name(Path(calib_file).stem + "_ignore.json")
+
+
+def load_ignore(calib_file: Path, shape) -> np.ndarray | None:
+    """Pixel boxes [x0, y0, x1, y1] that are never stones at this photo pose (the camera is on the
+    arm, so at P1 / P3 the rover's own wheels and chassis sit at fixed pixels). None if no file."""
+    f = ignore_file(calib_file)
+    if not f.exists():
+        return None
+    m = np.zeros(shape, bool)
+    for x0, y0, x1, y1 in json.loads(f.read_text()).get("rects", []):
+        m[max(y0, 0):y1, max(x0, 0):x1] = True
+    return m
+
+
+def add_ignore(calib_file: Path, rect) -> Path:
+    f = ignore_file(calib_file)
+    d = json.loads(f.read_text()) if f.exists() else {"rects": []}
+    d["rects"].append([int(v) for v in rect])
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(d, indent=2))
+    return f
+
+
 # ---------------------------------------------------------------- pick
 @dataclass
 class PickResult:
@@ -265,10 +300,11 @@ class PickVision:
         self.calib = CamCalib.load(calib_file)
         if not self.calib.complete:
             raise VisionError(f"{calib_file}: calibration incomplete (calx / caly missing)")
+        self.calib_file = calib_file
         self.rng = np.random.default_rng(1)
 
     def find_pick(self, frame) -> PickResult | None:
-        dets, _ = detect_stones(frame, self.rng)
+        dets, _ = detect_stones(frame, self.rng, ignore=load_ignore(self.calib_file, frame[2].shape))
         cands = []
         for d in dets:
             dx, dy, dz, yb = self.calib.to_offsets(d.point, d.axis)
@@ -332,7 +368,7 @@ class PlaceVision:
 
 
 # ---------------------------------------------------------------- CLI
-def _preview(frame, funde, path: Path, gaps=None, info=None):
+def _preview(frame, funde, path: Path, gaps=None, info=None, ignore=None):
     import cv2
     xyz, amp, _ = frame
     if gaps is not None:
@@ -341,6 +377,10 @@ def _preview(frame, funde, path: Path, gaps=None, info=None):
         img = sf.draw(amp, funde)
     else:
         img = se.zeichne(amp, funde)
+    if ignore is not None and ignore.any():                 # hatch the ignored boxes in the preview
+        k = img.shape[0] // ignore.shape[0]
+        m = cv2.resize(ignore.astype(np.uint8), (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+        img[m] = (0.5 * img[m] + 0.5 * np.array([0, 0, 255])).astype(np.uint8)
     path.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(path), img)
     return path
@@ -349,8 +389,11 @@ def _preview(frame, funde, path: Path, gaps=None, info=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Vision adapter: calibration and offline checks")
     ap.add_argument("side", choices=["pick", "place"])
-    ap.add_argument("step", choices=["show", "ref", "calx", "caly", "test"])
+    ap.add_argument("step", choices=["show", "ref", "calx", "caly", "test", "ignore"])
     ap.add_argument("--index", type=int, default=None, help="detection index from the preview image")
+    ap.add_argument("--rect", nargs=4, type=int, metavar=("X0", "Y0", "X1", "Y1"),
+                    help="ignore: pixel box (camera pixels, 224 x 172; preview is 3x) that is never a stone "
+                         "at this photo pose, e.g. the rover's wheels. Repeat the command for more boxes.")
     ap.add_argument("--jog", type=float, default=30.0,
                     help="mm jogged for calx / caly. Keep < half a stone width (packed pallet: neighbours are ~100 mm away)")
     ap.add_argument("--file", help="saved frame (.npz) instead of the camera")
@@ -360,6 +403,12 @@ def main(argv=None):
 
     calib_file = C.PICK_CALIB_FILE if a.side == "pick" else C.PLACE_CALIB_FILE
     pose = "P1 (HoverPick)" if a.side == "pick" else "P3 (HoverPlace)"
+    if a.step == "ignore":
+        if not a.rect:
+            raise SystemExit("ignore needs --rect X0 Y0 X1 Y1 (camera pixels)")
+        f = add_ignore(calib_file, a.rect)
+        print(f"ignore box {a.rect} added -> {f}. Run 'show' again to check.")
+        return
     src = open_source(a.file, a.demo)
     try:
         frame = grab(src)
@@ -371,8 +420,9 @@ def main(argv=None):
         save_frame(p, frame)
         print("frame saved:", p)
 
-    dets, funde = detect_stones(frame)
-    prev = _preview(frame, funde, C.DATA_DIR / "vision" / f"{a.side}_{a.step}_{stamp}.png")
+    ign = load_ignore(calib_file, frame[2].shape)
+    dets, funde = detect_stones(frame, ignore=ign)
+    prev = _preview(frame, funde, C.DATA_DIR / "vision" / f"{a.side}_{a.step}_{stamp}.png", ignore=ign)
     print(f"{len(dets)} valid stone(s) (full stones, not cut by the image edge). Preview: {prev}")
     for d in dets:
         print(f"  index {d.index}: centre {np.round(d.point, 3).tolist()} m, "
