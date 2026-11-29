@@ -31,7 +31,9 @@ def photo(tmp_path_factory):
 
 
 def test_matrix_shape_border_and_hole(photo):
-    A = af.area_from_photo(photo, 20, 15)
+    A, info = af.area_from_photo(photo, 20, 15, return_info=True)
+    assert info["sides"] == 5 and info["holes"] == 1         # the intended polygon, not the wobble
+    assert abs(info["tilt_deg"]) < 3
     assert A.shape[0] == 17 and 18 <= A.shape[1] <= 22      # 520x400 px -> ~20x15 cells + 0 border
     assert not A[0].any() and not A[-1].any() and not A[:, 0].any() and not A[:, -1].any()
     inner = A[1:-1, 1:-1]
@@ -41,7 +43,9 @@ def test_matrix_shape_border_and_hole(photo):
     # excluded section: cells around the centre of the inner rectangle are 0
     r, c = round((240 - 80) / 400 * 15), round((490 - 100) / 520 * 20)
     assert inner[r, c] == 0
-    assert 0.55 < inner.mean() < 0.85
+    assert 0.55 < inner.mean() < 0.9
+    # snapped edges: the top row is one solid straight run
+    assert inner[0].all()
 
 
 def test_start_cells_bottom_right_vertical_pair():

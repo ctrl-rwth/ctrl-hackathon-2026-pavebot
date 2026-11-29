@@ -64,3 +64,29 @@ def test_place_snaps_only_close_to_plan(monkeypatch):
 def test_uncalibrated_is_refused(tmp_path):
     with pytest.raises(V.VisionError):
         V.PickVision(tmp_path / "missing.json")
+
+
+def test_cal_warns_when_shift_does_not_match_jog():
+    """calx with the wrong --jog (or the wrong stone) must be flagged, not silently accepted."""
+    scene = make_scene(0)
+    dets, _ = V.detect_stones(scene())
+    cal = V.CamCalib.from_ref(dets[0], "test")
+    d, _ = V.detect_stones(scene((-100, 0)))                      # stone moved 100 mm ...
+    notes = cal.add_cal("calx", V._pick_detection(d, None, near=cal.c0), 30.0)   # ... but we claim 30
+    assert any("shifted by" in n for n in notes)
+    d, _ = V.detect_stones(scene((0, -100)))
+    notes = cal.add_cal("caly", V._pick_detection(d, None, near=cal.c0), 100.0)
+    assert not any("shifted by" in n for n in notes)
+
+
+def test_ignore_mask_removes_detections(tmp_path):
+    calib_file = tmp_path / "pick_cam.json"
+    frame = make_scene(0)()
+    dets, _ = V.detect_stones(frame)
+    assert len(dets) == 1
+    assert V.load_ignore(calib_file, frame[2].shape) is None
+    V.add_ignore(calib_file, (0, 0, frame[2].shape[1], frame[2].shape[0]))   # whole image
+    ign = V.load_ignore(calib_file, frame[2].shape)
+    assert ign.all()
+    dets, _ = V.detect_stones(frame, ignore=ign)
+    assert dets == []
