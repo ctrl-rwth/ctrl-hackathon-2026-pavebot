@@ -284,6 +284,27 @@ def add_ignore(calib_file: Path, rect) -> Path:
 
 
 # ---------------------------------------------------------------- pick
+def blocked_above(frame, det, margin_mm: float | None = None, rise_mm: float = 25.0, min_px: int = 8) -> str:
+    """'' if the gripper can come straight down on this stone, else the reason.
+    Blocked = any camera points higher than the stone's top by > rise_mm inside the stone
+    footprint grown by margin_mm (higher neighbours = the stone sits in a pit)."""
+    margin = (getattr(C, "PICK_CLEAR_MARGIN_MM", 40.0) if margin_mm is None else margin_mm) / 1000.0
+    xyz, _, g = frame
+    ok = g & np.isfinite(xyz).all(-1) & (np.linalg.norm(xyz, axis=-1) > 0.05)
+    p = xyz[ok] - det.point
+    n = det.normal / np.linalg.norm(det.normal)
+    a = det.axis - np.dot(det.axis, n) * n
+    a /= np.linalg.norm(a)
+    b = np.cross(n, a)
+    la, lb, up = p @ a, p @ b, p @ n
+    box = (np.abs(la) < sf.STONE_L / 2 + margin) & (np.abs(lb) < sf.STONE_W / 2 + margin)
+    high = box & (up > rise_mm / 1000.0) & (up < 0.6)
+    k = int(high.sum())
+    if k >= min_px:
+        return f"blocked: {k} points up to {up[high].max() * 1000:.0f} mm higher within {margin * 1000:.0f} mm"
+    return ""
+
+
 @dataclass
 class PickResult:
     dx: float
@@ -316,7 +337,11 @@ class PickVision:
             except LimitError as e:
                 c["ok"], c["reason"] = False, str(e)
             r = math.hypot(dx, dy)
-            if c["ok"] and r > getattr(C, "PICK_MAX_RADIAL_MM", 35.0):
+            if c["ok"] and getattr(C, "PICK_MODE", "ref") == "any":
+                blk = blocked_above(frame, d)
+                if blk:
+                    c["ok"], c["reason"] = False, blk
+            elif c["ok"] and r > getattr(C, "PICK_MAX_RADIAL_MM", 35.0):
                 # packed pallet: a neighbour is >= ~100 mm from the REF stone. Anything this far
                 # out is a neighbour (target missed), not the stone at the pick spot.
                 c["ok"], c["reason"] = False, f"{r:.0f} mm from REF > PICK_MAX_RADIAL_MM (neighbour?)"

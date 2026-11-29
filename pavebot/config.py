@@ -61,3 +61,10 @@ PLAN_FRAME_FILE = CALIB_DIR / "plan_frame.json"    # direction of stone 1's long
 
 # ---------------------------------------------------------------- mock robot answers to REF
 MOCK_REF = (-718.6, -345.1, -272.4, 197.4, -549.2, -443.0)  # pick xyz, place xyz (flange, base frame)
+
+# any-stone pick mode
+PICK_MODE = 'any'
+PICK_MAX_OFFS_MM = 140.0
+PICK_MAX_DZ_MM = 95.0
+PICK_MAX_YAW_DEG = 90.0
+PICK_CLEAR_MARGIN_MM = 40.0
