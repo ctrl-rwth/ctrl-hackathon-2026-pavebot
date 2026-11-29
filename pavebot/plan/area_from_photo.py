@@ -11,7 +11,9 @@ What the photo may contain (see tests/test_area.py for a synthetic one):
   - ONE closed outline in pen, any number of sides, on plain or grid paper
   - closed loops INSIDE the outline = excluded sections (drain cover, tree pit ...) -> 0
   - dimension lines, numbers, grid lines: ignored (they do not enclose anything)
-Small gaps in the stroke are bridged automatically.
+Small gaps in the stroke are bridged automatically. The wobbly pen line is replaced by a clean
+polygon first (few vertices, photo tilt removed, near-horizontal / vertical edges snapped
+straight), and THAT polygon is rasterised - so the cells follow the intended shape, not the hand.
 
     python -m pavebot.plan.area_from_photo photo.jpg --cells 20 12            # 20 x 12 cells, prints matrix
     python -m pavebot.plan.area_from_photo photo.jpg --cells 20 12 --out data/area.json
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import cv2
@@ -120,34 +123,115 @@ def area_masks(img: np.ndarray, ink: str = "auto"):
     return inside, keep
 
 
-def to_matrix(inside: np.ndarray, cells_x: int, cells_y: int, keep_aspect: bool = True,
-              border: int = 1, fill: float = 0.5) -> np.ndarray:
-    """Scale the inside-mask to at most cells_x * cells_y cells and pad with a 0 border
-    (LayoutPattern needs one). A cell is 1 when at least `fill` of it is inside the area."""
-    x, y, w, h = cv2.boundingRect(inside)
-    crop = inside[y:y + h, x:x + w]
+# ---------------------------------------------------------------- clean polygon
+SNAP_DEG = 12.0          # an edge this close to horizontal / vertical is meant to be exactly that
+APPROX_FRAC = 0.012      # polygon simplification: tolerance as a fraction of the perimeter
+
+
+def _polygon(mask: np.ndarray, eps_frac: float = APPROX_FRAC) -> np.ndarray:
+    """Outer contour of a 255-mask as a simplified polygon (N, 2) float, pixel units."""
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    c = max(cnts, key=cv2.contourArea)
+    eps = eps_frac * cv2.arcLength(c, True)
+    return cv2.approxPolyDP(c, eps, True).reshape(-1, 2).astype(float)
+
+
+def _dominant_angle(poly: np.ndarray) -> float:
+    """Tilt of the drawing (deg, -45..45): length-weighted mean of edge directions mod 90."""
+    d = np.roll(poly, -1, axis=0) - poly
+    L = np.hypot(d[:, 0], d[:, 1])
+    ang = np.degrees(np.arctan2(d[:, 1], d[:, 0]))
+    a4 = np.radians(ang * 4)                                     # mod 90 via the 4x angle
+    m = math.degrees(math.atan2((L * np.sin(a4)).sum(), (L * np.cos(a4)).sum())) / 4
+    return m
+
+
+def _rotate(pts: np.ndarray, deg: float, centre: np.ndarray) -> np.ndarray:
+    t = math.radians(deg)
+    R = np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
+    return (pts - centre) @ R.T + centre
+
+
+def _snap(poly: np.ndarray, snap_deg: float = SNAP_DEG, passes: int = 3) -> np.ndarray:
+    """Make near-horizontal / near-vertical edges exactly so (hand-drawn lines wobble)."""
+    p = poly.copy()
+    n = len(p)
+    for _ in range(passes):
+        for i in range(n):
+            j = (i + 1) % n
+            dx, dy = p[j] - p[i]
+            ang = abs(math.degrees(math.atan2(dy, dx))) % 180
+            if min(ang, 180 - ang) < snap_deg:               # horizontal
+                y = 0.5 * (p[i, 1] + p[j, 1]); p[i, 1] = p[j, 1] = y
+            elif abs(ang - 90) < snap_deg:                   # vertical
+                x = 0.5 * (p[i, 0] + p[j, 0]); p[i, 0] = p[j, 0] = x
+    return p
+
+
+def clean_polygons(inside: np.ndarray, holes: np.ndarray):
+    """-> (outer, [hole, ...], tilt_deg): simplified, deskewed, axis-snapped polygons in a common
+    (rotated) pixel frame. The drawing is rotated so its dominant edge direction is horizontal."""
+    outer = _polygon(inside)
+    tilt = _dominant_angle(outer)
+    centre = outer.mean(0)
+    outer = _snap(_rotate(outer, -tilt, centre))
+    hs = []
+    nh, lab = cv2.connectedComponents(holes)
+    for i in range(1, nh):
+        hm = (lab == i).astype(np.uint8) * 255
+        hs.append(_snap(_rotate(_polygon(hm), -tilt, centre)))
+    return outer, hs, tilt
+
+
+def to_matrix(outer: np.ndarray, holes, cells_x: int, cells_y: int, keep_aspect: bool = True,
+              border: int = 1, fill: float = 0.5, ss: int = 8):
+    """Rasterise the clean polygons to at most cells_x * cells_y cells, pad with a 0 border
+    (LayoutPattern needs one). A cell is 1 when at least `fill` of it lies inside the area and
+    outside every hole. Returns (matrix, polygons in cell units)."""
+    x0, y0 = outer.min(0)
+    w, h = outer.max(0) - outer.min(0)
     if keep_aspect:
-        s = min(cells_x / w, cells_y / h)
-        cx, cy = max(1, round(w * s)), max(1, round(h * s))
+        sc = min(cells_x / w, cells_y / h)
+        cx, cy = max(1, round(w * sc)), max(1, round(h * sc))
+        sx = sy = sc
     else:
         cx, cy = cells_x, cells_y
-    cover = cv2.resize(crop, (cx, cy), interpolation=cv2.INTER_AREA) / 255.0
+        sx, sy = cells_x / w, cells_y / h
+    to_cells = lambda P: (P - (x0, y0)) * (sx, sy)
+    canvas = np.zeros((cy * ss, cx * ss), np.uint8)
+    cv2.fillPoly(canvas, [np.round(to_cells(outer) * ss).astype(np.int32)], 255)
+    for hp in holes:
+        cv2.fillPoly(canvas, [np.round(to_cells(hp) * ss).astype(np.int32)], 0)
+    cover = cv2.resize(canvas, (cx, cy), interpolation=cv2.INTER_AREA) / 255.0
     cells = (cover >= fill).astype(int)
-    return np.pad(cells, border, constant_values=0)
+    polys = {"outer": np.round(to_cells(outer) + border, 2).tolist(),
+             "holes": [np.round(to_cells(hp) + border, 2).tolist() for hp in holes]}
+    return np.pad(cells, border, constant_values=0), polys
 
 
 def area_from_photo(image_path, cells_x: int, cells_y: int, keep_aspect: bool = True,
-                    ink: str = "auto", debug_dir: Path | None = None) -> np.ndarray:
+                    ink: str = "auto", debug_dir: Path | None = None, return_info: bool = False):
     img = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
     if img is None:
         raise AreaError(f"cannot read image {image_path}")
     inside, holes = area_masks(img, ink)
+    outer, hole_polys, tilt = clean_polygons(inside, holes)
+    A, polys = to_matrix(outer, hole_polys, cells_x, cells_y, keep_aspect)
     if debug_dir:
         debug_dir = Path(debug_dir)
         debug_dir.mkdir(parents=True, exist_ok=True)
         cv2.imwrite(str(debug_dir / "area_inside.png"), inside)
         cv2.imwrite(str(debug_dir / "area_holes.png"), holes)
-    return to_matrix(inside, cells_x, cells_y, keep_aspect)
+        vis = img.copy()
+        raw = _polygon(inside)
+        cv2.polylines(vis, [np.round(raw).astype(np.int32)], True, (0, 0, 255), 2)
+        c = raw.mean(0)
+        cv2.polylines(vis, [np.round(_rotate(outer, tilt, c)).astype(np.int32)], True, (0, 200, 0), 2)
+        for hp in hole_polys:
+            cv2.polylines(vis, [np.round(_rotate(hp, tilt, c)).astype(np.int32)], True, (0, 200, 0), 2)
+        cv2.imwrite(str(debug_dir / "area_polygon.png"), vis)
+    info = {"sides": len(outer), "holes": len(hole_polys), "tilt_deg": round(tilt, 1), "polygons": polys}
+    return (A, info) if return_info else A
 
 
 def print_matrix(A: np.ndarray) -> None:
@@ -165,12 +249,16 @@ def main(argv=None):
     ap.add_argument("--out", type=Path, help="write the matrix as JSON (for plan_io --area)")
     ap.add_argument("--debug", type=Path, metavar="DIR", help="write area_inside.png / area_holes.png")
     a = ap.parse_args(argv)
-    A = area_from_photo(a.image, a.cells[0], a.cells[1], not a.stretch, a.ink, a.debug)
-    print(f"{A.shape[0]} rows x {A.shape[1]} cols incl. 0 border, {int(A.sum())} free cells")
-    print_matrix(A)
-    if a.out:
+    A, info = area_from_photo(a.image, a.cells[0], a.cells[1], not a.stretch, a.ink, a.debug,
+                              return_info=True)
+    if a.out:                                             # save first, print afterwards
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(json.dumps(A.tolist()))
+    print(f"{A.shape[0]} rows x {A.shape[1]} cols incl. 0 border, {int(A.sum())} free cells; "
+          f"polygon with {info['sides']} sides, {info['holes']} excluded section(s), "
+          f"photo tilt {info['tilt_deg']:+.1f} deg corrected")
+    print_matrix(A)
+    if a.out:
         print(f"-> {a.out}   (next: python -m pavebot.plan.plan_io --area {a.out})")
 
 
