@@ -330,10 +330,14 @@ class PickVision:
         for d in dets:
             dx, dy, dz, yb = self.calib.to_offsets(d.point, d.axis)
             yaw = norm_yaw(C.PICK_YAW_SIGN * yb)
+            dz_seen = dz
+            if not getattr(C, "PICK_USE_DZ", True):
+                dz = 0.0     # stones sit on the same surface as REF: go to the taught height, always
             c = {"index": d.index, "dx": round(dx, 1), "dy": round(dy, 1), "dz": round(dz, 1),
                  "yaw": round(yaw, 1), "ok": True, "reason": ""}
+            c["dz_seen"] = round(dz_seen, 1)
             try:
-                check_caps("PICK", dx, dy, dz, yaw)
+                check_caps("PICK", dx, dy, dz_seen, yaw)      # wrong-height stones are still refused
             except LimitError as e:
                 c["ok"], c["reason"] = False, str(e)
             r = math.hypot(dx, dy)
