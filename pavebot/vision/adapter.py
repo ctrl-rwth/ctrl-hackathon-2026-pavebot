@@ -43,6 +43,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # team files import each other flat
 import luecken as lk            # noqa: E402
 import stein_erkennung as se    # noqa: E402
+import stone_fit as sf          # noqa: E402
 
 from .. import config as C                                  # noqa: E402
 from ..protocol import LimitError, check_caps, norm_yaw     # noqa: E402
@@ -100,9 +101,15 @@ class Detection:
 
 
 def detect_stones(frame, rng=None, ohne_boden: bool = C.VISION_OHNE_BODEN, only_valid: bool = True):
-    """Runs the team's erkenne_steine. Returns (detections, raw funde for drawing)."""
+    """VISION_METHOD 'fit' (default): known-size rectangle fit, works on packed pallets.
+    'team': the team's erkenne_steine. Returns (detections, raw results for drawing)."""
     rng = rng or np.random.default_rng(1)
     xyz, amp, gueltig = frame
+    if getattr(C, "VISION_METHOD", "fit") == "fit":
+        stones, _ = sf.find_stones(xyz, gueltig, rng)
+        dets = [Detection(i, s["point"], s["axis"], s["normal"], dict(s["info"]))
+                for i, s in enumerate(stones)]
+        return dets, stones
     funde, _, _ = se.erkenne_steine(xyz, gueltig, rng, amp, ohne_boden)
     dets = []
     for i, f in enumerate(funde):
@@ -272,6 +279,11 @@ class PickVision:
                 check_caps("PICK", dx, dy, dz, yaw)
             except LimitError as e:
                 c["ok"], c["reason"] = False, str(e)
+            r = math.hypot(dx, dy)
+            if c["ok"] and r > getattr(C, "PICK_MAX_RADIAL_MM", 35.0):
+                # packed pallet: a neighbour is >= ~100 mm from the REF stone. Anything this far
+                # out is a neighbour (target missed), not the stone at the pick spot.
+                c["ok"], c["reason"] = False, f"{r:.0f} mm from REF > PICK_MAX_RADIAL_MM (neighbour?)"
             cands.append(c)
         ok = [c for c in cands if c["ok"]]
         if not ok:
@@ -323,7 +335,12 @@ class PlaceVision:
 def _preview(frame, funde, path: Path, gaps=None, info=None):
     import cv2
     xyz, amp, _ = frame
-    img = lk.zeichne_luecken(amp, gaps, info) if gaps is not None else se.zeichne(amp, funde)
+    if gaps is not None:
+        img = lk.zeichne_luecken(amp, gaps, info)
+    elif funde and "inside_px" in funde[0]:
+        img = sf.draw(amp, funde)
+    else:
+        img = se.zeichne(amp, funde)
     path.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(path), img)
     return path
@@ -334,7 +351,8 @@ def main(argv=None):
     ap.add_argument("side", choices=["pick", "place"])
     ap.add_argument("step", choices=["show", "ref", "calx", "caly", "test"])
     ap.add_argument("--index", type=int, default=None, help="detection index from the preview image")
-    ap.add_argument("--jog", type=float, default=100.0, help="mm jogged for calx / caly (100 = better than 50)")
+    ap.add_argument("--jog", type=float, default=30.0,
+                    help="mm jogged for calx / caly. Keep < half a stone width (packed pallet: neighbours are ~100 mm away)")
     ap.add_argument("--file", help="saved frame (.npz) instead of the camera")
     ap.add_argument("--demo", action="store_true", help="synthetic scene instead of the camera")
     ap.add_argument("--save", action="store_true", help="also save the frame to data/vision/")
@@ -358,7 +376,8 @@ def main(argv=None):
     print(f"{len(dets)} valid stone(s) (full stones, not cut by the image edge). Preview: {prev}")
     for d in dets:
         print(f"  index {d.index}: centre {np.round(d.point, 3).tolist()} m, "
-              f"{d.info.get('laenge_m')} x {d.info.get('breite_m')} m, height {d.info.get('hoehe_m')} m")
+              f"{d.info.get('laenge_m')} x {d.info.get('breite_m')} m, height {d.info.get('hoehe_m')} m"
+              + (f", score {d.info['score']}" if "score" in d.info else ""))
 
     if a.step == "show":
         return
