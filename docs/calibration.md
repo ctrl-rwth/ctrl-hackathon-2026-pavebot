@@ -34,10 +34,18 @@ Camera on the arm, arm at **P1** (`HoverPick`, via MoveAbsJ so the pose is exact
    Tip: run `PavePickTest` or `FinalRun` once and let the robot put the stone down at the pick contact.
    On a packed pallet: take away the stones directly around it for the calibration, or use `--index`.
 2. `python -m pavebot.vision.adapter pick show` → preview png in `data/vision/`, note the index.
+   If the rover's wheels / chassis or anything else fixed is in the picture and gets numbered as a stone:
+   `python -m pavebot.vision.adapter pick ignore --rect X0 Y0 X1 Y1` (camera pixels = preview / 3, repeat
+   for more boxes; stored in `calib/pick_cam_ignore.json`, shown hatched red in the preview). The camera is on
+   the arm, so at P1 those pixels are the same every time. Keep the box tight: stones within ~10 px of it are
+   treated as "edge not visible" and dropped.
 3. `python -m pavebot.vision.adapter pick ref [--index k]`
-4. Jog **+100 mm along base X** (Linear, Base). `python -m pavebot.vision.adapter pick calx [--index k]`
-5. Jog back, then **+100 mm along base Y**. `python -m pavebot.vision.adapter pick caly [--index k]`
-6. Check the printout: singular values ≈ 1.0, det > 0. Then back to P1 (`HoverPick`).
+4. Jog **+30 mm along base X** (Linear, Base). `python -m pavebot.vision.adapter pick calx [--index k]`
+   (default `--jog 30`: on a packed pallet the neighbour is ~100 mm away, a bigger jog lets the wrong stone
+   match. If the REF stone is isolated, use `--jog 100` on both steps: 3x less angle noise.)
+5. Jog back, then **+30 mm along base Y**. `python -m pavebot.vision.adapter pick caly [--index k]`
+6. Check the printout: singular values ≈ 1.0, det > 0, and no "REF stone appears shifted by …" warning
+   (that one means the wrong stone was matched or the jog was not 30 mm in Base). Then back to P1 (`HoverPick`).
 7. Test: move the stone by hand ~3 cm, `python -m pavebot.vision.adapter pick test` → the dx/dy shown should match.
 
 ## 5. Plan frame (direction of stone 1)
